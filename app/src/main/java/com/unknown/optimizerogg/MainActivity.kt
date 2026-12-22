@@ -1,16 +1,17 @@
 package com.unknown.optimizerogg
 
+import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
-import android.content.Intent
+import android.content.ContentValues
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.provider.DocumentsContract
+import android.os.Environment
+import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
 import android.widget.*
@@ -19,20 +20,22 @@ import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
-    private val handler = Handler(Looper.getMainLooper())
     private lateinit var status: TextView
     private lateinit var details: TextView
     private lateinit var progress: ProgressBar
+    private lateinit var scanButton: Button
     private lateinit var runButton: Button
-    private lateinit var folderLabel: TextView
     private lateinit var qualityLabel: TextView
-    private var selectedTree: Uri? = null
-    private var files: List<Uri> = emptyList()
     private var quality = 5
+    private var audioFiles: List<AudioItem> = emptyList()
+    private var working = false
+
+    private data class AudioItem(val uri: Uri, val name: String, val size: Long)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
+        if (hasAudioPermission()) scanAutomatically() else requestAudioPermission()
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -49,9 +52,7 @@ class MainActivity : Activity() {
         setPadding(dp(18), dp(16), dp(18), dp(16))
         background = bg(0xFF171F2D.toInt(), 18)
     }
-    private fun label(value: String) = text(value, 10f, 0xFF73D5B2.toInt(), true).apply {
-        letterSpacing = .12f
-    }
+    private fun label(value: String) = text(value, 10f, 0xFF73D5B2.toInt(), true)
     private fun button(value: String, color: Int, foreground: Int = Color.WHITE) =
         Button(this).apply {
             text = value; isAllCaps = false; textSize = 13f
@@ -69,20 +70,23 @@ class MainActivity : Activity() {
         content.addView(text("OGG\nOptimizer", 34f, Color.WHITE, true).apply {
             setPadding(0, dp(12), 0, dp(6))
         })
-        content.addView(text("Comprimí cientos de audios de una carpeta en un solo proceso.", 14f, 0xFF9EABC0.toInt()).apply {
+        content.addView(text("Busca y optimiza automáticamente tus audios OGG, OGA y OPUS.", 14f, 0xFF9EABC0.toInt()).apply {
             setPadding(0, 0, 0, dp(22))
         })
 
-        val folder = card()
-        folder.addView(label("01  /  CARPETA"))
-        folderLabel = text("Todavía no seleccionaste una carpeta", 14f, 0xFFDCE5F4.toInt()).apply {
-            setPadding(0, dp(12), 0, dp(12))
+        val scan = card()
+        scan.addView(label("01  /  BÚSQUEDA AUTOMÁTICA"))
+        status = text("Buscando archivos de audio…", 16f, Color.WHITE, true).apply {
+            setPadding(0, dp(12), 0, dp(4))
         }
-        folder.addView(folderLabel)
-        folder.addView(button("Elegir carpeta", 0xFF293B55.toInt()).apply {
-            setOnClickListener { openFolderPicker() }
-        })
-        content.addView(folder)
+        details = text("No tenés que elegir ninguna carpeta. Se buscan audios accesibles del almacenamiento.", 13f, 0xFF9EABC0.toInt())
+        scan.addView(status)
+        scan.addView(details)
+        scanButton = button("VOLVER A BUSCAR", 0xFF293B55.toInt()).apply {
+            setOnClickListener { if (!working) scanAutomatically() }
+        }
+        scan.addView(scanButton)
+        content.addView(scan)
 
         val settings = card().apply { setPadding(dp(18), dp(16), dp(18), dp(14)) }
         settings.addView(label("02  /  NIVEL DE COMPRESIÓN"))
@@ -109,190 +113,204 @@ class MainActivity : Activity() {
             })
         })
         settings.addView(text("MENOR TAMAÑO                                      MAYOR CALIDAD", 9f, 0xFF77869D.toInt()))
-        settings.addView(text("Q5 recomendado. La recompresión reduce el tamaño, pero no es matemáticamente sin pérdida.", 12f, 0xFF9EABC0.toInt()).apply {
+        settings.addView(text("Q5 recomendado. La recompresión Vorbis puede reducir la calidad de audio.", 12f, 0xFF9EABC0.toInt()).apply {
             setPadding(0, dp(8), 0, 0)
         })
         content.addView(settings)
 
         val result = card()
         result.addView(label("03  /  PROGRESO"))
-        status = text("Esperando una carpeta", 16f, Color.WHITE, true).apply {
-            setPadding(0, dp(12), 0, dp(4))
-        }
-        details = text("Los originales no se modifican. El resultado se guarda en otra carpeta.", 13f, 0xFF9EABC0.toInt())
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100; visibility = View.GONE
             progressTintList = android.content.res.ColorStateList.valueOf(0xFF73D5B2.toInt())
         }
-        result.addView(status); result.addView(details); result.addView(progress)
+        result.addView(progress)
         content.addView(result)
 
-        runButton = button("COMPRIMIR CARPETA", 0xFF73D5B2.toInt(), 0xFF07130F.toInt()).apply {
+        runButton = button("OPTIMIZAR AUDIOS ENCONTRADOS", 0xFF73D5B2.toInt(), 0xFF07130F.toInt()).apply {
             isEnabled = false
-            setOnClickListener { compressAll() }
+            setOnClickListener { optimizeAll() }
         }
         content.addView(runButton)
-        content.addView(text("PROCESAMIENTO LOCAL · TUS ARCHIVOS NO SE SUBEN", 10f, 0xFF65748A.toInt()).apply {
+        content.addView(text("PROCESAMIENTO LOCAL · LOS ORIGINALES SE CONSERVAN", 10f, 0xFF65748A.toInt()).apply {
             gravity = Gravity.CENTER; setPadding(0, dp(20), 0, 0)
         })
         setContentView(ScrollView(this).apply { isFillViewport = true; addView(content) })
     }
 
-    private fun openFolderPicker() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-        )
-        startActivityForResult(intent, PICK_FOLDER)
+    private fun requiredPermission(): String =
+        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+        else Manifest.permission.READ_EXTERNAL_STORAGE
+
+    private fun hasAudioPermission(): Boolean =
+        Build.VERSION.SDK_INT < 23 || checkSelfPermission(requiredPermission()) == PackageManager.PERMISSION_GRANTED
+
+    private fun requestAudioPermission() {
+        if (Build.VERSION.SDK_INT < 23) return
+        requestPermissions(arrayOf(requiredPermission()), REQUEST_AUDIO)
+        status.text = "Se necesita permiso para leer tus audios"
+        details.text = "Aceptá el permiso de música y audio para que la búsqueda automática funcione."
+        runButton.isEnabled = false
     }
 
-    @Deprecated("Legacy result API retained for compatibility")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != PICK_FOLDER || resultCode != RESULT_OK) return
-        val tree = data?.data ?: return
-        contentResolver.takePersistableUriPermission(tree,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        selectedTree = tree
-        status.text = "Analizando carpeta…"
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_AUDIO) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) scanAutomatically()
+        else {
+            status.text = "Permiso no concedido"
+            details.text = "Sin acceso a música y audio Android no permite localizar los archivos."
+        }
+    }
+
+    private fun scanAutomatically() {
+        if (!hasAudioPermission()) {
+            requestAudioPermission()
+            return
+        }
+        scanButton.isEnabled = false
         runButton.isEnabled = false
+        status.text = "Buscando audios…"
+        details.text = "Revisando el almacenamiento compartido."
         executor.execute {
-            val found = findOggFiles(tree)
-            handler.post {
-                files = found
-                folderLabel.text = DocumentsContract.getTreeDocumentId(tree)
-                status.text = if (found.isEmpty()) "No se encontraron audios OGG" else "Carpeta lista"
-                details.text = "${found.size} archivos encontrados, incluidas subcarpetas."
-                runButton.isEnabled = found.isNotEmpty()
+            val found = queryAudioFiles()
+            runOnUiThread {
+                audioFiles = found
+                scanButton.isEnabled = true
+                status.text = if (found.isEmpty()) "No se encontraron archivos compatibles" else "${found.size} audios encontrados"
+                details.text = if (found.isEmpty())
+                    "No hay archivos OGG, OGA u OPUS disponibles para optimizar."
+                else
+                    "Se detectaron ${found.size} archivos. Los resultados se guardarán en Descargas/Optimizer-OGG-Compressed."
+                runButton.isEnabled = found.isNotEmpty() && !working
             }
         }
     }
 
-    private fun findOggFiles(tree: Uri): List<Uri> {
-        val result = ArrayList<Uri>()
-        walk(tree, DocumentsContract.getTreeDocumentId(tree), result)
+    private fun queryAudioFiles(): List<AudioItem> {
+        val result = ArrayList<AudioItem>()
+        val collection = MediaStore.Files.getContentUri("external")
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE
+        )
+        val selection = "(${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR " +
+            "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR " +
+            "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?)"
+        val args = arrayOf("%.ogg", "%.oga", "%.opus")
+        contentResolver.query(collection, projection, selection, args, "${MediaStore.MediaColumns.DISPLAY_NAME} ASC")?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(nameCol) ?: continue
+                val id = cursor.getLong(idCol)
+                val size = if (cursor.isNull(sizeCol)) 0L else cursor.getLong(sizeCol)
+                result.add(AudioItem(Uri.withAppendedPath(collection, id.toString()), name, size))
+            }
+        }
         return result
     }
 
-    private fun walk(tree: Uri, parentId: String, output: MutableList<Uri>) {
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
-        val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
-        contentResolver.query(children, cols, null, null, null)?.use { c ->
-            val id = c.getColumnIndexOrThrow(cols[0])
-            val name = c.getColumnIndexOrThrow(cols[1])
-            val type = c.getColumnIndexOrThrow(cols[2])
-            while (c.moveToNext()) {
-                val docId = c.getString(id)
-                val fileName = c.getString(name)
-                if (c.getString(type) == DocumentsContract.Document.MIME_TYPE_DIR) walk(tree, docId, output)
-                else if (fileName.endsWith(".ogg", true) || fileName.endsWith(".oga", true) || fileName.endsWith(".opus", true))
-                    output.add(DocumentsContract.buildDocumentUriUsingTree(tree, docId))
-            }
-        }
-    }
-
-    private fun compressAll() {
-        val tree = selectedTree ?: return
+    private fun optimizeAll() {
+        if (working || audioFiles.isEmpty()) return
+        working = true
         runButton.isEnabled = false
+        scanButton.isEnabled = false
         progress.visibility = View.VISIBLE
         progress.progress = 0
+        val snapshot = audioFiles.toList()
+        val selectedQuality = quality
         executor.execute {
-            val rootId = DocumentsContract.getTreeDocumentId(tree)
-            val root = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
-            val outRoot = createOrFindDirectory(root, "Optimizer-OGG-Compressed")
-            var reduced = 0; var unchanged = 0; var errors = 0
-            var totalBefore = 0L; var totalAfter = 0L
-            files.forEachIndexed { index, source ->
+            var reduced = 0
+            var unchanged = 0
+            var errors = 0
+            var before = 0L
+            var after = 0L
+            snapshot.forEachIndexed { index, item ->
                 try {
-                    val name = queryName(source) ?: "audio_${index}.ogg"
-                    val parent = ensureDirectoryPath(outRoot, relativeParentPath(tree, source))
-                    val inputFile = File.createTempFile("ogg_source_", ".tmp", cacheDir)
-                    val outputFile = File.createTempFile("ogg_encoded_", ".ogg", cacheDir)
+                    val input = File.createTempFile("ogg_input_", ".tmp", cacheDir)
+                    val encoded = File.createTempFile("ogg_output_", ".ogg", cacheDir)
                     try {
-                        contentResolver.openInputStream(source)?.use { input ->
-                            inputFile.outputStream().buffered().use { output -> input.copyTo(output, 64 * 1024) }
-                        } ?: error("No se pudo leer")
-                        val oldSize = inputFile.length()
-                        if (!OggCompressor.compress(inputFile, outputFile, quality)) error("Falló la codificación")
-                        val useEncoded = outputFile.length() in 1 until oldSize
-                        val chosen = if (useEncoded) outputFile else inputFile
+                        contentResolver.openInputStream(item.uri)?.use { stream ->
+                            input.outputStream().buffered().use { out -> stream.copyTo(out, 64 * 1024) }
+                        } ?: error("No se pudo leer ${item.name}")
+                        if (!OggCompressor.compress(input, encoded, selectedQuality))
+                            error("FFmpeg no pudo codificar ${item.name}")
+                        val useEncoded = encoded.length() > 0L && encoded.length() < input.length()
+                        val chosen = if (useEncoded) encoded else input
                         if (useEncoded) reduced++ else unchanged++
-                        totalBefore += oldSize
-                        totalAfter += chosen.length()
-                        val target = createOrReplaceFile(parent, name)
-                        contentResolver.openOutputStream(target, "wt")?.use { output ->
-                            chosen.inputStream().buffered().use { input -> input.copyTo(output, 64 * 1024) }
-                        } ?: error("No se pudo guardar")
+                        before += input.length()
+                        after += chosen.length()
+                        saveToOutput(item.name, chosen)
                     } finally {
-                        inputFile.delete(); outputFile.delete()
+                        input.delete()
+                        encoded.delete()
                     }
-                } catch (_: Exception) { errors++ }
+                } catch (_: Exception) {
+                    errors++
+                }
                 val done = index + 1
-                handler.post {
-                    progress.progress = done * 100 / files.size.coerceAtLeast(1)
-                    status.text = "Comprimiendo $done / ${files.size}"
+                runOnUiThread {
+                    progress.progress = done * 100 / snapshot.size.coerceAtLeast(1)
+                    status.text = "Optimizando $done / ${snapshot.size}"
                 }
             }
-            val saved = (totalBefore - totalAfter).coerceAtLeast(0L)
-            handler.post {
-                status.text = "Proceso terminado"
-                details.text = "Reducidos: $reduced\nSin reducción: $unchanged\nErrores: $errors\nOriginal: ${formatBytes(totalBefore)}\nSalida: ${formatBytes(totalAfter)}\nAhorrado: ${formatBytes(saved)}\n\nOptimizer-OGG-Compressed"
+            val saved = (before - after).coerceAtLeast(0L)
+            runOnUiThread {
+                working = false
+                status.text = "Optimización finalizada"
+                details.text = "Reducidos: $reduced\nSin reducción: $unchanged\nErrores: $errors\nOriginal: ${formatBytes(before)}\nSalida: ${formatBytes(after)}\nAhorrado: ${formatBytes(saved)}\n\nDescargas/Optimizer-OGG-Compressed"
                 progress.visibility = View.GONE
-                runButton.isEnabled = files.isNotEmpty()
-                AlertDialog.Builder(this).setTitle("Compresión finalizada")
-                    .setMessage("Archivos reducidos: $reduced\nEspacio ahorrado: ${formatBytes(saved)}\nLos archivos originales siguen intactos.")
-                    .setPositiveButton("Aceptar", null).show()
+                scanButton.isEnabled = true
+                runButton.isEnabled = audioFiles.isNotEmpty()
             }
         }
     }
 
-    private fun queryName(uri: Uri): String? = contentResolver.query(uri,
-        arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
-        if (it.moveToFirst()) it.getString(0) else null
-    }
-
-    private fun createOrFindDirectory(parent: Uri, name: String): Uri =
-        findChild(parent, name) ?: DocumentsContract.createDocument(contentResolver, parent,
-            DocumentsContract.Document.MIME_TYPE_DIR, name) ?: error("No se pudo crear carpeta")
-
-    private fun ensureDirectoryPath(root: Uri, path: String): Uri {
-        var current = root
-        path.split('/').filter { it.isNotBlank() }.forEach { current = createOrFindDirectory(current, it) }
-        return current
-    }
-
-    private fun findChild(parent: Uri, name: String): Uri? {
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(parent, DocumentsContract.getDocumentId(parent))
-        return contentResolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
-            val id = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            val n = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-            while (c.moveToNext()) if (c.getString(n) == name)
-                return@use DocumentsContract.buildDocumentUriUsingTree(parent, c.getString(id))
-            null
+    private fun saveToOutput(originalName: String, source: File) {
+        val base = originalName.substringBeforeLast('.', originalName).ifBlank { "audio" }
+        val outputName = "$base-optimized.ogg"
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, outputName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "audio/ogg")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Optimizer-OGG-Compressed")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("No se pudo crear el archivo de salida")
+            try {
+                contentResolver.openOutputStream(uri, "w")?.use { output ->
+                    source.inputStream().buffered().use { input -> input.copyTo(output, 64 * 1024) }
+                } ?: error("No se pudo escribir el archivo de salida")
+                val ready = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                contentResolver.update(uri, ready, null, null)
+            } catch (e: Exception) {
+                contentResolver.delete(uri, null, null)
+                throw e
+            }
+        } else {
+            val directory = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Optimizer-OGG-Compressed")
+            if (!directory.exists() && !directory.mkdirs()) error("No se pudo crear la carpeta de salida")
+            val destination = File(directory, outputName)
+            source.inputStream().buffered().use { input ->
+                destination.outputStream().buffered().use { output -> input.copyTo(output, 64 * 1024) }
+            }
         }
-    }
-
-    private fun createOrReplaceFile(parent: Uri, name: String): Uri {
-        findChild(parent, name)?.let { DocumentsContract.deleteDocument(contentResolver, it) }
-        return DocumentsContract.createDocument(contentResolver, parent, "audio/ogg", name)
-            ?: error("No se pudo crear archivo")
-    }
-
-    private fun relativeParentPath(tree: Uri, file: Uri): String {
-        val rootId = DocumentsContract.getTreeDocumentId(tree)
-        val parentId = DocumentsContract.getDocumentId(file).substringBeforeLast('/', "")
-        if (parentId.isBlank() || parentId == rootId) return ""
-        return parentId.removePrefix(rootId).trimStart('/')
     }
 
     private fun formatBytes(bytes: Long): String = when {
-        bytes < 1024 -> "${bytes} B"
+        bytes < 1024 -> "$bytes B"
         bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024.0)
         else -> "%.2f MB".format(bytes / (1024.0 * 1024.0))
     }
 
-    override fun onDestroy() { executor.shutdown(); super.onDestroy() }
-    companion object { private const val PICK_FOLDER = 4102 }
+    override fun onDestroy() {
+        executor.shutdown()
+        super.onDestroy()
+    }
+
+    companion object { private const val REQUEST_AUDIO = 4103 }
 }
