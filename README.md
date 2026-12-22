@@ -17,3 +17,5 @@ Build with JDK 17 and Gradle:
 ```bash
 gradle --no-daemon assembleDebug
 ```
+
+App version: 2.0.0 — redesigned interface and Vorbis re-encoding compression.
