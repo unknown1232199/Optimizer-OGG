@@ -34,6 +34,9 @@ class MainActivity : Activity() {
     private lateinit var scanButton: Button
     private lateinit var runButton: Button
     private lateinit var copyReportButton: Button
+    private lateinit var modeButton: Button
+    private lateinit var modeDescription: TextView
+    private var smartMode = true
     private var lastReport = ""
 
     private data class AudioItem(val uri: Uri, val name: String, val relativePath: String)
@@ -85,7 +88,7 @@ class MainActivity : Activity() {
         content.addView(text("OGG\nOptimizer", 34f, Color.WHITE, true).apply {
             setPadding(0, dp(12), 0, dp(6))
         })
-        content.addView(text("Optimización de audio sin recodificar.", 14f, 0xFF9EABC0.toInt()).apply {
+        content.addView(text("Optimización inteligente de audio OGG.", 14f, 0xFF9EABC0.toInt()).apply {
             setPadding(0, 0, 0, dp(22))
         })
 
@@ -121,12 +124,19 @@ class MainActivity : Activity() {
 
         val qualityCard = card()
         qualityCard.addView(label("02  /  CALIDAD DE AUDIO"))
-        qualityCard.addView(text("Optimización Vorbis sin pérdida", 19f, Color.WHITE, true).apply {
+        qualityCard.addView(text("Modo de optimización", 19f, Color.WHITE, true).apply {
             setPadding(0, dp(12), 0, dp(4))
         })
-        qualityCard.addView(text(
-            "OptiVorbis reorganiza el flujo Vorbis sin volver a codificar el sonido. Opus y formatos no compatibles se conservan intactos. No hay selector Q0-Q10.",
-            13f, 0xFF9EABC0.toInt()))
+        modeDescription = text(
+            "OptiVorbis reorganiza el flujo Vorbis sin volver a codificar el sonido. Opus y formatos no compatibles se conservan intactos.",
+            13f, 0xFF9EABC0.toInt())
+        qualityCard.addView(modeDescription)
+        modeButton = button("MODO: LOSSLESS", 0xFF293B55.toInt())
+        modeButton.setOnClickListener {
+            smartMode = !smartMode
+            updateModeUi()
+        }
+        qualityCard.addView(modeButton)
         content.addView(qualityCard)
 
         val resultCard = card()
@@ -171,6 +181,14 @@ class MainActivity : Activity() {
             setPadding(0, dp(20), 0, 0)
         })
         setContentView(ScrollView(this).apply { isFillViewport = true; addView(content) })
+    }
+
+    private fun updateModeUi() {
+        modeButton.text = if (smartMode) "MODO: INTELIGENTE" else "MODO: LOSSLESS"
+        modeDescription.text = if (smartMode)
+            "Analiza cada OGG y decide automáticamente si conviene recodificarlo. Si ya está compacto, falla la validación o no hay ahorro, conserva el original. No hay niveles manuales."
+        else
+            "OptiVorbis reorganiza el flujo Vorbis sin volver a codificar el sonido. Conserva la calidad original. Opus y formatos no compatibles se mantienen intactos."
     }
 
     private fun chooseFolder() {
@@ -292,6 +310,8 @@ class MainActivity : Activity() {
         progress.visibility = View.VISIBLE
         progress.progress = 0
         val snapshot = audioFiles.toList()
+        val selectedSmartMode = smartMode
+        modeButton.isEnabled = false
         executor.execute {
             var optimized = 0
             var copied = 0
@@ -313,7 +333,7 @@ class MainActivity : Activity() {
                             catch (_: UnsatisfiedLinkError) { NativeOptiVorbis.STATUS_NATIVE_UNAVAILABLE }
                         val eligible = inspection == NativeOptiVorbis.STATUS_OK
                         val nativeResult = if (eligible) {
-                            try { NativeOptiVorbis.run(input.absolutePath, candidate.absolutePath) }
+                            try { if (selectedSmartMode) NativeOptiVorbis.runSmart(input.absolutePath, candidate.absolutePath) else NativeOptiVorbis.run(input.absolutePath, candidate.absolutePath) }
                             catch (_: UnsatisfiedLinkError) { NativeOptiVorbis.STATUS_NATIVE_UNAVAILABLE }
                         } else inspection
                         val candidateValid = nativeResult == NativeOptiVorbis.STATUS_OK &&
@@ -326,9 +346,10 @@ class MainActivity : Activity() {
                             useCandidate -> { optimized++; "OPTIMIZADO" }
                             candidateValid -> { copied++; "CONSERVADO (sin ahorro de tamaño)" }
                             !eligible -> { copied++; "CONSERVADO (${NativeOptiVorbis.statusText(inspection)})" }
+                            nativeResult == -7 -> { copied++; "CONSERVADO (el análisis automático no encontró una recodificación conveniente)" }
                             nativeResult != NativeOptiVorbis.STATUS_OK -> {
                                 copied++; nativeFailures++
-                                "CONSERVADO (falló OptiVorbis: ${NativeOptiVorbis.statusText(nativeResult)})"
+                                "CONSERVADO (falló el procesamiento: ${NativeOptiVorbis.statusText(nativeResult)})"
                             }
                             else -> {
                                 copied++; rejectedCandidates++
@@ -342,7 +363,7 @@ class MainActivity : Activity() {
                         val codecLabel = if (inspection == NativeOptiVorbis.STATUS_OK) "Ogg Vorbis (un stream)"
                             else NativeOptiVorbis.statusText(inspection)
                         reportLines.add("Archivo: " + item.name + "\nCódec/elegibilidad: " + codecLabel +
-                            "\nResultado: " + outcome + "\nOriginal: " + formatBytes(input.length()) +
+                            "\nModo: " + (if (selectedSmartMode) "Inteligente" else "Lossless") + "\nResultado: " + outcome + "\nOriginal: " + formatBytes(input.length()) +
                             " | Salida: " + formatBytes(chosen.length()) + " | Ahorro: " + formatBytes(delta))
                     } finally {
                         input.delete()
@@ -365,11 +386,12 @@ class MainActivity : Activity() {
                 val percent = if (before > 0L) saved * 100.0 / before else 0.0
                 lastReport = listOf(
                     "OPTIMIZER-OGG - INFORME DE PROCESAMIENTO",
+                    "Modo: " + (if (selectedSmartMode) "Inteligente" else "Lossless"),
                     "Archivos: " + snapshot.size,
                     "Optimizados: " + optimized,
                     "Conservados: " + copied,
                     "Errores de archivo: " + errors,
-                    "Fallos de OptiVorbis: " + nativeFailures,
+                    "Fallos de procesamiento: " + nativeFailures,
                     "Salidas rechazadas: " + rejectedCandidates,
                     "Original: " + formatBytes(before),
                     "Salida: " + formatBytes(after),
@@ -383,6 +405,7 @@ class MainActivity : Activity() {
                 copyReportButton.isEnabled = lastReport.isNotBlank()
                 progress.visibility = View.GONE
                 scanButton.isEnabled = true
+                modeButton.isEnabled = true
                 runButton.isEnabled = audioFiles.isNotEmpty()
             }
         }
