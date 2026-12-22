@@ -1,9 +1,19 @@
-OptiVorbis is used as a Rust library dependency.
+# Third-party notices
 
-OptiVorbis is dual-licensed by its authors under either:
-- GNU Affero General Public License, version 3 or later; or
-- BSD 3-Clause License.
+## OptiVorbis 0.3.2
 
-This project uses the BSD 3-Clause option for the OptiVorbis library. The upstream license text and copyright notices must be included in distributed builds. See https://github.com/OptiVorbis/OptiVorbis for the upstream license files.
+Copyright 2022 Alejandro González. Used under the BSD 3-Clause License (one of the upstream project's dual-license options). The complete license text is bundled at `app/src/main/assets/licenses/OptiVorbis-BSD-3-Clause.txt`.
 
-The JNI adapter in this directory is project code and does not modify the upstream OptiVorbis source.
+Upstream: https://github.com/OptiVorbis/OptiVorbis
+
+## RustAudio/ogg 0.9.2
+
+Copyright (c) 2016-2017 est31 and contributors. Used under the BSD 3-Clause License. The complete upstream license text is bundled at `app/src/main/assets/licenses/ogg-BSD-3-Clause.txt`.
+
+Upstream: https://github.com/RustAudio/ogg
+
+## JNI
+
+The Rust JNI crate is provided by the `jni` crate (version 0.21). See its package metadata and license at https://crates.io/crates/jni.
+
+This application uses the listed libraries as dependencies and does not modify their upstream source code.
