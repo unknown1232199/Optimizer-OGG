@@ -343,7 +343,7 @@ class MainActivity : Activity() {
                             else NativeOptiVorbis.statusText(inspection)
                         reportLines.add("Archivo: " + item.name + "\nCódec/elegibilidad: " + codecLabel +
                             "\nResultado: " + outcome + "\nOriginal: " + formatBytes(input.length()) +
-                            " | Salida: " + formatBytes(chosen.length) + " | Ahorro: " + formatBytes(delta))
+                            " | Salida: " + formatBytes(chosen.length()) + " | Ahorro: " + formatBytes(delta))
                     } finally {
                         input.delete()
                         candidate.delete()
