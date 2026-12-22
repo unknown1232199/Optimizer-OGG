@@ -1,0 +1,12 @@
+[package]
+name = "optimizer-native"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "optimizer_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+optivorbis = "0.3.2"
+jni = { version = "0.21", default-features = false }
