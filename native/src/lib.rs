@@ -78,10 +78,9 @@ pub extern "system" fn Java_com_unknown_optimizerogg_NativeOptiVorbis_optimize(
         let mut source = File::open(input).map_err(|_| IO_ERROR)?;
         let mut sink = File::create(output).map_err(|_| IO_ERROR)?;
 
-        let settings = VorbisOptimizerSettings {
-            vendor_string_action: VorbisVendorStringAction::Copy,
-            comment_fields_action: VorbisCommentFieldsAction::Copy,
-        };
+        let mut settings = VorbisOptimizerSettings::default();
+        settings.vendor_string_action = VorbisVendorStringAction::Copy;
+        settings.comment_fields_action = VorbisCommentFieldsAction::Copy;
         OggToOgg::new(Settings::default(), settings)
             .remux(&mut source, &mut sink)
             .map_err(|_| INVALID_OGG)?;
