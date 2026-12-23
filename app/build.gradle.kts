@@ -6,12 +6,16 @@ plugins {
 android {
     namespace = "com.unknown.optimizerogg"
     compileSdk = 35
+    buildFeatures {
+        buildConfig = true
+    }
     defaultConfig {
         applicationId = "com.unknown.optimizerogg"
         minSdk = 24
         targetSdk = 35
-        versionCode = 5
-        versionName = "5.0.0-test"
+        versionCode = 6
+        versionName = "5.1.0-test"
+        buildConfigField("String", "GIT_COMMIT", "\"\${System.getenv(\"GITHUB_SHA\") ?: \"unknown\"}\"")
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     compileOptions {
