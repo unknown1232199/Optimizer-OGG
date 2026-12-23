@@ -15,7 +15,7 @@ android {
         targetSdk = 35
         versionCode = 6
         versionName = "5.1.0-test"
-        buildConfigField("String", "GIT_COMMIT", "\"\${System.getenv(\"GITHUB_SHA\") ?: \"unknown\"}\"")
+        buildConfigField("String", "GIT_COMMIT", "\"${System.getenv("GITHUB_SHA") ?: "unknown"}\"")
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     compileOptions {
