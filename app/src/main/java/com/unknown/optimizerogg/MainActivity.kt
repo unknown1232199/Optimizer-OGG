@@ -142,7 +142,12 @@ class MainActivity : Activity() {
                         PendingIntent.FLAG_UPDATE_CURRENT or
                             (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
                     )
-                    val notification = Notification.Builder(this, UPDATE_CHANNEL_ID)
+                    val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        Notification.Builder(this, UPDATE_CHANNEL_ID)
+                    } else {
+                        Notification.Builder(this)
+                    }
+                    val notification = builder
                         .setSmallIcon(android.R.drawable.stat_notify_sync)
                         .setContentTitle("Nueva actualización de Optimizer OGG")
                         .setContentText(message)
