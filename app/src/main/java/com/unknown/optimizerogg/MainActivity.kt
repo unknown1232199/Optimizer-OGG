@@ -20,9 +20,12 @@ import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
+import java.util.concurrent.Callable
 
 class MainActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
+    private val fileWorkers = Executors.newFixedThreadPool(5)
+    private var discoveredFolders: List<String> = emptyList()
     private val folders = linkedMapOf<String, Uri>()
     private var audioFiles: List<AudioItem> = emptyList()
     private var working = false
@@ -40,6 +43,7 @@ class MainActivity : Activity() {
     private var lastReport = ""
 
     private data class AudioItem(val uri: Uri, val name: String, val relativePath: String)
+    private data class FileResult(val optimized: Boolean, val copied: Boolean, val fallbackUsed: Boolean, val warning: String?, val before: Long, val after: Long, val report: String)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -258,29 +262,30 @@ class MainActivity : Activity() {
         scanButton.isEnabled = false
         runButton.isEnabled = false
         status.text = "Buscando archivos…"
-        details.text = "Revisando las carpetas seleccionadas y sus subcarpetas."
+        details.text = "Revisando carpetas y subcarpetas, incluso las que estén vacías."
         val roots = folders.values.toList()
         executor.execute {
             val found = ArrayList<AudioItem>()
+            val directories = linkedSetOf<String>()
             roots.forEachIndexed { rootIndex, rootUri ->
                 try {
                     val root = DocumentFile.fromTreeUri(this, rootUri) ?: return@forEachIndexed
                     val rootLabel = root.name ?: "Folder-${rootIndex + 1}"
                     val rootName = safePathPart("$rootLabel-${uriKey(rootUri)}")
+                    directories.add(rootName)
                     val stack = ArrayDeque<Pair<DocumentFile, String>>()
-                    stack.add(root to "")
+                    stack.add(root to rootName)
                     while (stack.isNotEmpty()) {
-                        val (directory, parentPath) = stack.removeLast()
+                        val (directory, currentPath) = stack.removeLast()
                         directory.listFiles().forEach { file ->
                             val name = file.name ?: return@forEach
                             if (file.isDirectory) {
-                                val child = listOf(parentPath, safePathPart(name))
-                                    .filter { it.isNotBlank() }.joinToString("/")
+                                val child = "$currentPath/${safePathPart(name)}"
+                                directories.add(child)
                                 stack.add(file to child)
                             } else if (file.isFile &&
                                 name.substringAfterLast('.', "").lowercase() in AUDIO_EXTENSIONS) {
-                                found.add(AudioItem(file.uri, name,
-                                    listOf(rootName, parentPath).filter { it.isNotBlank() }.joinToString("/")))
+                                found.add(AudioItem(file.uri, name, currentPath))
                             }
                         }
                     }
@@ -291,94 +296,85 @@ class MainActivity : Activity() {
             runOnUiThread {
                 working = false
                 audioFiles = found.distinctBy { it.uri.toString() }
+                discoveredFolders = directories.toList()
                 scanButton.isEnabled = true
                 status.text = if (audioFiles.isEmpty()) "No se encontraron audios compatibles"
                     else "${audioFiles.size} audios encontrados"
                 details.text = if (audioFiles.isEmpty())
-                    "Revisá que las carpetas contengan archivos OGG, OGA u OPUS y que el permiso siga vigente."
-                else "Se conservará la estructura de cada carpeta y sus subcarpetas."
-                runButton.isEnabled = audioFiles.isNotEmpty()
+                    "No hay audios compatibles. Igual se conservará la estructura de carpetas al tocar OPTIMIZAR."
+                else "Se conservará la estructura completa, incluidas las carpetas vacías."
+                runButton.isEnabled = true
             }
         }
     }
 
     private fun optimizeAll() {
-        if (working || audioFiles.isEmpty()) return
+        if (working || (audioFiles.isEmpty() && discoveredFolders.isEmpty())) return
         working = true
         runButton.isEnabled = false
         scanButton.isEnabled = false
         progress.visibility = View.VISIBLE
         progress.progress = 0
         val snapshot = audioFiles.toList()
+        val folderSnapshot = discoveredFolders.toList()
         val selectedSmartMode = smartMode
         modeButton.isEnabled = false
         executor.execute {
             var optimized = 0
             var copied = 0
             var errors = 0
-            var nativeFailures = 0
-            var rejectedCandidates = 0
+            var fallbackUsed = 0
+            var safelyPreserved = 0
             var before = 0L
             var after = 0L
             val reportLines = ArrayList<String>()
-            snapshot.forEachIndexed { index, item ->
-                try {
-                    val input = File.createTempFile("ogg_input_", ".tmp", cacheDir)
-                    val candidate = File.createTempFile("ogg_candidate_", ".ogg", cacheDir)
-                    try {
-                        contentResolver.openInputStream(item.uri)?.use { stream ->
-                            input.outputStream().buffered().use { out -> stream.copyTo(out, 64 * 1024) }
-                        } ?: error("No se pudo leer el archivo")
-                        val inspection = try { NativeOptiVorbis.inspect(input.absolutePath) }
-                            catch (_: UnsatisfiedLinkError) { NativeOptiVorbis.STATUS_NATIVE_UNAVAILABLE }
-                        val eligible = inspection == NativeOptiVorbis.STATUS_OK
-                        val nativeResult = if (eligible) {
-                            try { if (selectedSmartMode) NativeOptiVorbis.runSmart(input.absolutePath, candidate.absolutePath) else NativeOptiVorbis.run(input.absolutePath, candidate.absolutePath) }
-                            catch (_: UnsatisfiedLinkError) { NativeOptiVorbis.STATUS_NATIVE_UNAVAILABLE }
-                        } else inspection
-                        val candidateValid = nativeResult == NativeOptiVorbis.STATUS_OK &&
-                            candidate.isFile && candidate.length() > 0L &&
-                            (try { NativeOptiVorbis.inspect(candidate.absolutePath) == NativeOptiVorbis.STATUS_OK }
-                            catch (_: UnsatisfiedLinkError) { false })
-                        val useCandidate = candidateValid && candidate.length() < input.length()
-                        val chosen = if (useCandidate) candidate else input
-                        val outcome = when {
-                            useCandidate -> { optimized++; "OPTIMIZADO" }
-                            candidateValid -> { copied++; "CONSERVADO (sin ahorro de tamaño)" }
-                            !eligible -> { copied++; "CONSERVADO (${NativeOptiVorbis.statusText(inspection)})" }
-                            nativeResult == -7 -> { copied++; "CONSERVADO (el análisis automático no encontró una recodificación conveniente)" }
-                            nativeResult != NativeOptiVorbis.STATUS_OK -> {
-                                copied++; nativeFailures++
-                                "CONSERVADO (falló el procesamiento: ${NativeOptiVorbis.statusText(nativeResult)})"
-                            }
-                            else -> {
-                                copied++; rejectedCandidates++
-                                "CONSERVADO (salida rechazada por validación)"
-                            }
-                        }
-                        before += input.length()
-                        after += chosen.length()
-                        saveToOutput(item.name, item.relativePath, chosen)
-                        val delta = input.length() - chosen.length()
-                        val codecLabel = if (inspection == NativeOptiVorbis.STATUS_OK) "Ogg Vorbis (un stream)"
-                            else NativeOptiVorbis.statusText(inspection)
-                        reportLines.add("Archivo: " + item.name + "\nCódec/elegibilidad: " + codecLabel +
-                            "\nModo: " + (if (selectedSmartMode) "Inteligente" else "Lossless") + "\nResultado: " + outcome + "\nOriginal: " + formatBytes(input.length()) +
-                            " | Salida: " + formatBytes(chosen.length()) + " | Ahorro: " + formatBytes(delta))
-                    } finally {
-                        input.delete()
-                        candidate.delete()
-                    }
-                } catch (e: Exception) {
-                    errors++
-                    reportLines.add("Archivo: " + item.name + "\nResultado: ERROR\nDetalle: " + (e.message ?: "error desconocido"))
+            var completed = 0
+
+            snapshot.chunked(5).forEach { batch ->
+                val tasks = batch.map { item ->
+                    fileWorkers.submit(Callable { processOne(item, selectedSmartMode) })
                 }
-                val done = index + 1
-                runOnUiThread {
-                    progress.progress = done * 100 / snapshot.size.coerceAtLeast(1)
-                    status.text = "Procesando $done / ${snapshot.size}"
+                tasks.forEach { task ->
+                    val result = try { task.get() } catch (e: Exception) {
+                        FileResult(false, false, false, e.message ?: "fallo inesperado", 0L, 0L,
+                            "Resultado: ERROR\nDetalle: ${e.message ?: "fallo inesperado"}")
+                    }
+                    if (result.optimized) optimized++
+                    if (result.copied) copied++
+                    if (result.fallbackUsed) fallbackUsed++
+                    if (result.warning != null) safelyPreserved++
+                    if (result.warning != null && result.before == 0L) errors++
+                    before += result.before
+                    after += result.after
+                    reportLines.add(result.report)
+                    completed++
+                    runOnUiThread {
+                        progress.progress = completed * 100 / (snapshot.size + folderSnapshot.size).coerceAtLeast(1)
+                        status.text = "Procesando $completed / ${snapshot.size} audios (5 en paralelo)"
+                    }
                 }
             }
+
+            val audioParentPaths = snapshot.map { it.relativePath }.toSet()
+            val emptyFolders = folderSnapshot.filter { folder ->
+                audioParentPaths.none { it == folder || it.startsWith("$folder/") }
+            }
+            var folderMarkers = 0
+            var folderErrors = 0
+            emptyFolders.forEach { folder ->
+                try {
+                    saveEmptyFolderMarker(folder)
+                    folderMarkers++
+                } catch (_: Exception) {
+                    folderErrors++
+                }
+                completed++
+                runOnUiThread {
+                    progress.progress = completed * 100 / (snapshot.size + emptyFolders.size).coerceAtLeast(1)
+                    status.text = "Creando carpetas vacías $folderMarkers / ${emptyFolders.size}"
+                }
+            }
+
             val saved = (before - after).coerceAtLeast(0L)
             runOnUiThread {
                 working = false
@@ -387,27 +383,124 @@ class MainActivity : Activity() {
                 lastReport = listOf(
                     "OPTIMIZER-OGG - INFORME DE PROCESAMIENTO",
                     "Modo: " + (if (selectedSmartMode) "Inteligente" else "Lossless"),
+                    "Paralelismo: hasta 5 archivos simultáneos",
                     "Archivos: " + snapshot.size,
                     "Optimizados: " + optimized,
                     "Conservados: " + copied,
-                    "Errores de archivo: " + errors,
-                    "Fallos de procesamiento: " + nativeFailures,
-                    "Salidas rechazadas: " + rejectedCandidates,
+                    "Reintentos Lossless: " + fallbackUsed,
+                    "Conservados por seguridad con aviso: " + safelyPreserved,
+                    "Errores reales: " + errors,
+                    "Carpetas vacías creadas: " + folderMarkers,
+                    "Errores al crear carpetas: " + folderErrors,
                     "Original: " + formatBytes(before),
                     "Salida: " + formatBytes(after),
                     "Ahorro: " + formatBytes(saved) + " (" + "%.2f".format(percent) + "%)",
                     "Destino: Descargas/Optimizer-OGG-Compressed",
                     "",
                     "DETALLE POR ARCHIVO",
-                    reportLines.joinToString("\n\n")
+                    if (reportLines.isEmpty()) "No se encontraron audios; se creó la estructura de carpetas." else reportLines.joinToString("\n\n")
                 ).joinToString("\n")
-                details.text = "Optimizados: $optimized\nConservados: $copied\nErrores de archivo: $errors\nFallos de OptiVorbis: $nativeFailures\nSalidas rechazadas: $rejectedCandidates\nOriginal: ${formatBytes(before)}\nSalida: ${formatBytes(after)}\nAhorrado: ${formatBytes(saved)} (" + "%.2f".format(percent) + "%)\n\nEl informe completo incluye el códec detectado y el resultado individual de cada archivo. Tocá COPIAR INFORME COMPLETO para compartirlo.\n\nDescargas/Optimizer-OGG-Compressed"
+                details.text = "Optimizados: $optimized\nConservados: $copied\nReintentos Lossless: $fallbackUsed\nConservados con aviso: $safelyPreserved\nErrores reales: $errors\nCarpetas vacías creadas: $folderMarkers\nErrores de carpetas: $folderErrors\nAhorrado: ${formatBytes(saved)} (${"%.2f".format(percent)}%)\n\nEl informe completo tiene el detalle de cada archivo."
                 copyReportButton.isEnabled = lastReport.isNotBlank()
                 progress.visibility = View.GONE
                 scanButton.isEnabled = true
                 modeButton.isEnabled = true
-                runButton.isEnabled = audioFiles.isNotEmpty()
+                runButton.isEnabled = audioFiles.isNotEmpty() || discoveredFolders.isNotEmpty()
             }
+        }
+    }
+
+    private fun processOne(item: AudioItem, selectedSmartMode: Boolean): FileResult {
+        var temporaryInput: File? = null
+        var temporaryCandidate: File? = null
+        try {
+            val input = File.createTempFile("ogg_input_", ".tmp", cacheDir)
+            temporaryInput = input
+            contentResolver.openInputStream(item.uri)?.use { stream ->
+                input.outputStream().buffered().use { out -> stream.copyTo(out, 64 * 1024) }
+            } ?: error("No se pudo leer el archivo")
+            val inspection = try { NativeOptiVorbis.inspect(input.absolutePath) }
+                catch (_: UnsatisfiedLinkError) { NativeOptiVorbis.STATUS_NATIVE_UNAVAILABLE }
+            if (inspection != NativeOptiVorbis.STATUS_OK) {
+                saveToOutput(item.name, item.relativePath, input)
+                return FileResult(false, true, false, null, input.length(), input.length(),
+                    "Archivo: ${item.name}\nResultado: CONSERVADO (${NativeOptiVorbis.statusText(inspection)})\nOriginal intacto.")
+            }
+
+            var candidate = File.createTempFile("ogg_candidate_", ".ogg", cacheDir)
+            temporaryCandidate = candidate
+            var nativeResult = try {
+                if (selectedSmartMode) NativeOptiVorbis.runSmart(input.absolutePath, candidate.absolutePath)
+                else NativeOptiVorbis.run(input.absolutePath, candidate.absolutePath)
+            } catch (_: UnsatisfiedLinkError) { NativeOptiVorbis.STATUS_NATIVE_UNAVAILABLE }
+
+            var fallback = false
+            if (selectedSmartMode && nativeResult != NativeOptiVorbis.STATUS_OK && nativeResult != -7) {
+                candidate.delete()
+                candidate = File.createTempFile("ogg_lossless_", ".ogg", cacheDir)
+                temporaryCandidate = candidate
+                nativeResult = try { NativeOptiVorbis.run(input.absolutePath, candidate.absolutePath) }
+                    catch (_: UnsatisfiedLinkError) { NativeOptiVorbis.STATUS_NATIVE_UNAVAILABLE }
+                fallback = nativeResult == NativeOptiVorbis.STATUS_OK
+            }
+
+            val candidateValid = nativeResult == NativeOptiVorbis.STATUS_OK &&
+                candidate.isFile && candidate.length() > 0L &&
+                (try { NativeOptiVorbis.inspect(candidate.absolutePath) == NativeOptiVorbis.STATUS_OK }
+                catch (_: UnsatisfiedLinkError) { false })
+            val useCandidate = candidateValid && candidate.length() < input.length()
+            val chosen: File = if (useCandidate) candidate else input
+            saveToOutput(item.name, item.relativePath, chosen)
+            val before = input.length()
+            val after = chosen.length()
+            val warning = if (!candidateValid && nativeResult != -7) NativeOptiVorbis.statusText(nativeResult) else null
+            val outcome = when {
+                useCandidate && fallback -> "OPTIMIZADO (reintento Lossless)"
+                useCandidate -> "OPTIMIZADO"
+                candidateValid -> "CONSERVADO (sin ahorro de tamaño)"
+                nativeResult == -7 -> "CONSERVADO (el modo Inteligente no encontró una mejora conveniente)"
+                else -> "CONSERVADO POR SEGURIDAD (no se pudo procesar; original intacto)"
+            }
+            return FileResult(useCandidate, !useCandidate, fallback, warning, before, after,
+                "Archivo: ${item.name}\nModo: ${if (selectedSmartMode) "Inteligente" else "Lossless"}\nResultado: $outcome\nOriginal: ${formatBytes(before)} | Salida: ${formatBytes(after)} | Ahorro: ${formatBytes(before - after)}" +
+                    (warning?.let { "\nAviso: $it" } ?: ""))
+        } catch (e: Exception) {
+            val source = temporaryInput
+            val size = source?.length() ?: 0L
+            if (source != null && source.isFile) {
+                try {
+                    saveToOutput(item.name, item.relativePath, source)
+                    return FileResult(false, true, false, e.message ?: "error inesperado", size, size,
+                        "Archivo: ${item.name}\nResultado: CONSERVADO POR SEGURIDAD (original intacto)\nAviso: ${e.message ?: "error inesperado"}")
+                } catch (_: Exception) { }
+            }
+            return FileResult(false, false, false, e.message ?: "error inesperado", size, 0L,
+                "Archivo: ${item.name}\nResultado: ERROR\nDetalle: ${e.message ?: "error inesperado"}")
+        } finally {
+            temporaryInput?.delete()
+            temporaryCandidate?.delete()
+        }
+    }
+
+    private fun saveEmptyFolderMarker(relativePath: String) {
+        val relative = Environment.DIRECTORY_DOWNLOADS + "/Optimizer-OGG-Compressed/" + relativePath.trim('/') + "/"
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "EMPTY_FOLDER.txt")
+            put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relative)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("No se pudo crear la carpeta vacía: $relativePath")
+        try {
+            contentResolver.openOutputStream(uri, "w")?.bufferedWriter()?.use {
+                it.write("Esta carpeta estaba vacía o no contenía audios compatibles al procesar.")
+            } ?: error("No se pudo escribir el marcador de carpeta")
+            val ready = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            contentResolver.update(uri, ready, null, null)
+        } catch (e: Exception) {
+            contentResolver.delete(uri, null, null)
+            throw e
         }
     }
 
@@ -467,6 +560,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         executor.shutdown()
+        fileWorkers.shutdown()
         super.onDestroy()
     }
 
