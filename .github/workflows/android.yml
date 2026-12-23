@@ -1,3 +1,4 @@
+# Release APK includes foreground commit notifications and keep-screen-on support.
 name: Android APK - OptiVorbis Test
 
 on:
