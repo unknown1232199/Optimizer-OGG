@@ -151,7 +151,7 @@ class MainActivity : Activity() {
                         .setSmallIcon(android.R.drawable.stat_notify_sync)
                         .setContentTitle("Nueva actualización de Optimizer OGG")
                         .setContentText(message)
-                        .setStyle(Notification.BigTextStyle().bigText("$message\\nCommit: ${latestSha.take(7)}"))
+                        .setStyle(Notification.BigTextStyle().bigText("$message\nCommit: ${latestSha.take(7)}"))
                         .setContentIntent(pending)
                         .setAutoCancel(true)
                         .build()
