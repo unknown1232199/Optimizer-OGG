@@ -73,13 +73,13 @@ class MainActivity : Activity() {
         refreshFolderStatus()
         createUpdateNotificationChannel()
         requestNotificationPermissionIfNeeded()
-        checkForNewCommit()
     }
 
     override fun onResume() {
         super.onResume()
         if (!updateChecksActive) {
             updateChecksActive = true
+            checkForNewCommit()
             updateHandler.postDelayed(updateCheckTask, UPDATE_CHECK_INTERVAL_MS)
         }
     }
