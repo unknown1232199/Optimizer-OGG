@@ -4,10 +4,56 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- One-color silhouette of the original audio document icon.
+         Even-odd subpaths cut the waveform out so themed launchers
+         render the same recognizable mark using only the alpha channel. -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M29,20h32l18,18v48c0,4.4 -3.6,8 -8,8H29c-4.4,0 -8,-3.6 -8,-8V28c0,-4.4 3.6,-8 8,-8zM61,22v16h16" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M35,54h5v15h-5zM45,47h5v22h-5zM55,40h5v29h-5zM65,47h5v22h-5zM75,54h5v15h-5z" />
+        android:fillType="evenOdd"
+        android:pathData="
+            M29,14
+            H57
+            L88,44
+            V84
+            C88,90 84,94 78,94
+            H29
+            C23,94 19,90 19,84
+            V24
+            C19,18 23,14 29,14
+            Z
+            M29,52
+            C29,49.8 30.8,48 33,48
+            C35.2,48 37,49.8 37,52
+            V68
+            C37,70.2 35.2,72 33,72
+            C30.8,72 29,70.2 29,68
+            Z
+            M40,44
+            C40,41.8 41.8,40 44,40
+            C46.2,40 48,41.8 48,44
+            V76
+            C48,78.2 46.2,80 44,80
+            C41.8,80 40,78.2 40,76
+            Z
+            M51,36
+            C51,33.8 52.8,32 55,32
+            C57.2,32 59,33.8 59,36
+            V84
+            C59,86.2 57.2,88 55,88
+            C52.8,88 51,86.2 51,84
+            Z
+            M62,44
+            C62,41.8 63.8,40 66,40
+            C68.2,40 70,41.8 70,44
+            V76
+            C70,78.2 68.2,80 66,80
+            C63.8,80 62,78.2 62,76
+            Z
+            M73,52
+            C73,49.8 74.8,48 77,48
+            C79.2,48 81,49.8 81,52
+            V68
+            C81,70.2 79.2,72 77,72
+            C74.8,72 73,70.2 73,68
+            Z" />
 </vector>
