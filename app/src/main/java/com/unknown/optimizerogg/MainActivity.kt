@@ -1,23 +1,34 @@
 package com.unknown.optimizerogg
 
+import android.Manifest
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Intent
+import android.app.PendingIntent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Environment
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.widget.*
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONArray
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
 import java.util.concurrent.Callable
@@ -25,6 +36,16 @@ import java.util.concurrent.Callable
 class MainActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val fileWorkers = Executors.newFixedThreadPool(5)
+    private val updateExecutor = Executors.newSingleThreadExecutor()
+    private val updateHandler = Handler(Looper.getMainLooper())
+    private var updateChecksActive = false
+    private val updateCheckTask = object : Runnable {
+        override fun run() {
+            if (!updateChecksActive) return
+            checkForNewCommit()
+            updateHandler.postDelayed(this, UPDATE_CHECK_INTERVAL_MS)
+        }
+    }
     private var discoveredFolders: List<String> = emptyList()
     private val folders = linkedMapOf<String, Uri>()
     private var audioFiles: List<AudioItem> = emptyList()
@@ -50,6 +71,94 @@ class MainActivity : Activity() {
         restoreFolders()
         buildUi()
         refreshFolderStatus()
+        createUpdateNotificationChannel()
+        requestNotificationPermissionIfNeeded()
+        checkForNewCommit()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!updateChecksActive) {
+            updateChecksActive = true
+            updateHandler.postDelayed(updateCheckTask, UPDATE_CHECK_INTERVAL_MS)
+        }
+    }
+
+    override fun onPause() {
+        updateChecksActive = false
+        updateHandler.removeCallbacks(updateCheckTask)
+        super.onPause()
+    }
+
+    private fun createUpdateNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                UPDATE_CHANNEL_ID,
+                "Actualizaciones de Optimizer OGG",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Avisos cuando hay un nuevo commit en GitHub."
+            }
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+        }
+    }
+
+    private fun checkForNewCommit() {
+        updateExecutor.execute {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (URL(UPDATE_API_URL).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10000
+                    readTimeout = 10000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "Optimizer-OGG-Android")
+                }
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) return@execute
+                val response = connection.inputStream.bufferedReader().use { it.readText() }
+                val latest = JSONArray(response).optJSONObject(0) ?: return@execute
+                val latestSha = latest.optString("sha")
+                if (latestSha.isBlank() || latestSha == BuildConfig.GIT_COMMIT) return@execute
+                val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+                if (prefs.getString(KEY_NOTIFIED_COMMIT, "") == latestSha) return@execute
+                val commit = latest.optJSONObject("commit")
+                val message = commit?.optString("message").orEmpty()
+                    .lineSequence().firstOrNull().orEmpty().ifBlank { "Hay cambios nuevos disponibles." }
+                val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                if (Build.VERSION.SDK_INT < 33 ||
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    val openCommits = Intent(Intent.ACTION_VIEW, Uri.parse(UPDATE_COMMITS_URL))
+                    val pending = PendingIntent.getActivity(
+                        this, 0, openCommits,
+                        PendingIntent.FLAG_UPDATE_CURRENT or
+                            (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+                    )
+                    val notification = Notification.Builder(this, UPDATE_CHANNEL_ID)
+                        .setSmallIcon(android.R.drawable.stat_notify_sync)
+                        .setContentTitle("Nueva actualización de Optimizer OGG")
+                        .setContentText(message)
+                        .setStyle(Notification.BigTextStyle().bigText("$message\\nCommit: ${latestSha.take(7)}"))
+                        .setContentIntent(pending)
+                        .setAutoCancel(true)
+                        .build()
+                    manager.notify(UPDATE_NOTIFICATION_ID, notification)
+                    prefs.edit().putString(KEY_NOTIFIED_COMMIT, latestSha).apply()
+                }
+            } catch (_: Exception) {
+                // Update checks are optional; offline use must remain unaffected.
+            } finally {
+                connection?.disconnect()
+            }
+        }
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -311,6 +420,7 @@ class MainActivity : Activity() {
     private fun optimizeAll() {
         if (working || (audioFiles.isEmpty() && discoveredFolders.isEmpty())) return
         working = true
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         runButton.isEnabled = false
         scanButton.isEnabled = false
         progress.visibility = View.VISIBLE
@@ -378,6 +488,7 @@ class MainActivity : Activity() {
             val saved = (before - after).coerceAtLeast(0L)
             runOnUiThread {
                 working = false
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 status.text = "Procesamiento finalizado"
                 val percent = if (before > 0L) saved * 100.0 / before else 0.0
                 lastReport = listOf(
@@ -559,8 +670,12 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        updateChecksActive = false
+        updateHandler.removeCallbacks(updateCheckTask)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         executor.shutdown()
         fileWorkers.shutdown()
+        updateExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -568,6 +683,13 @@ class MainActivity : Activity() {
         private const val REQUEST_FOLDER = 4103
         private const val PREFS = "optimizer_ogg"
         private const val KEY_FOLDERS = "selected_folders"
+        private const val KEY_NOTIFIED_COMMIT = "last_notified_commit"
+        private const val REQUEST_NOTIFICATIONS = 4104
+        private const val UPDATE_CHANNEL_ID = "optimizer_ogg_updates"
+        private const val UPDATE_NOTIFICATION_ID = 5101
+        private const val UPDATE_CHECK_INTERVAL_MS = 30L * 60L * 1000L
+        private const val UPDATE_API_URL = "https://api.github.com/repos/unknown1232199/Optimizer-OGG/commits?sha=test%2Foptivorbis-multifolder&per_page=1"
+        private const val UPDATE_COMMITS_URL = "https://github.com/unknown1232199/Optimizer-OGG/commits/test/optivorbis-multifolder"
         private val AUDIO_EXTENSIONS = setOf("ogg", "oga", "opus")
     }
 }
